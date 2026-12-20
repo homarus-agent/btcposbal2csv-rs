@@ -16,8 +16,8 @@ use std::path::Path;
 use rusty_leveldb::{DBIterator, LdbIterator, DB};
 
 use crate::address::{
-    hash_160_to_btc_address, hex_encode, pubkey_to_btc_address, witness_address_from_raw, Network,
-    NetworkParams, WitnessKind,
+    full_pubkey_bytes, hash_160_to_btc_address, hex_encode, pubkey_to_btc_address,
+    witness_address_from_raw, Network, NetworkParams, WitnessKind,
 };
 use crate::error::{err, AppError, Result};
 use crate::leveldb::{is_leveldb_dir, open_existing};
@@ -70,6 +70,38 @@ fn script_size(out_type: u64) -> Result<usize> {
 
 fn is_pubkey_type(out_type: u64) -> bool {
     (2..=5).contains(&out_type)
+}
+
+/// Reconstruct the canonical scriptPubKey for a decoded output.
+///
+/// Non-standard types (`>= 6`) store the exact script bytes. Standard legacy
+/// types store only their payload (a 20-byte hash or a pubkey record), which is
+/// expanded back into the canonical locking script.
+pub fn script_pubkey_for(out_type: u64, data: &[u8]) -> Result<Vec<u8>> {
+    let mut script = Vec::new();
+    match out_type {
+        0 => {
+            // OP_DUP OP_HASH160 OP_PUSHBYTES_20 <hash160> OP_EQUALVERIFY OP_CHECKSIG
+            script.extend_from_slice(&[0x76, 0xa9, 0x14]);
+            script.extend_from_slice(data);
+            script.extend_from_slice(&[0x88, 0xac]);
+        }
+        1 => {
+            // OP_HASH160 OP_PUSHBYTES_20 <hash160> OP_EQUAL
+            script.extend_from_slice(&[0xa9, 0x14]);
+            script.extend_from_slice(data);
+            script.push(0x87);
+        }
+        2..=5 => {
+            // <pubkey> OP_CHECKSIG (direct push: 33 or 65 bytes)
+            let pubkey = full_pubkey_bytes(data)?;
+            script.push(pubkey.len() as u8);
+            script.extend_from_slice(&pubkey);
+            script.push(0xac);
+        }
+        _ => script.extend_from_slice(data),
+    }
+    Ok(script)
 }
 
 /// Decode a chainstate record.
@@ -295,8 +327,12 @@ pub struct UtxoRow {
     pub date: String,
     pub address: String,
     pub txid: String,
+    /// Output index within the transaction (`txid:vout` identifies the UTXO).
+    pub vout: u64,
     pub value: u64,
     pub script_type: String,
+    /// Locking script in lowercase hex.
+    pub script_pubkey: String,
 }
 
 /// Counters printed at the end of a scan.
@@ -304,7 +340,8 @@ pub struct UtxoRow {
 pub struct ScanStats {
     /// Number of outputs processed (the progress counter counts outputs).
     pub parsed_transactions: u64,
-    /// Non-standard witness scripts and witness outputs excluded by filters.
+    /// Outputs that could not be decoded to an address (also emitted as
+    /// `unknown` rows) or witness outputs excluded by type filters.
     pub not_decoded_count: u64,
     /// Total value in satoshis of the skipped outputs above.
     pub not_decoded_value: u128,
@@ -474,9 +511,20 @@ impl ChainstateScanner<'_> {
             _ => {
                 let Some((kind, addr)) = witness_address_from_raw(&out.data, self.params.hrp)
                 else {
+                    // Keep unknown/non-standard scripts visible with their raw
+                    // scriptPubKey so they can be classified externally.
                     self.stats.not_decoded_count += 1;
                     self.stats.not_decoded_value += out.amount as u128;
-                    return Ok(None);
+                    return Ok(Some(UtxoRow {
+                        height: self.current_height,
+                        date: self.current_date.clone(),
+                        address: String::new(),
+                        txid: self.current_txid.clone(),
+                        vout: out.index,
+                        value: out.amount,
+                        script_type: "unknown".to_string(),
+                        script_pubkey: hex_encode(&out.data),
+                    }));
                 };
                 if !self.filter.allows_witness(kind) {
                     self.stats.not_decoded_count += 1;
@@ -493,8 +541,10 @@ impl ChainstateScanner<'_> {
             date: self.current_date.clone(),
             address,
             txid: self.current_txid.clone(),
+            vout: out.index,
             value: out.amount,
             script_type,
+            script_pubkey: hex_encode(&script_pubkey_for(out.out_type, &out.data)?),
         }))
     }
 }

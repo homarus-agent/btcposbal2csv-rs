@@ -10,8 +10,8 @@ use std::process::{Command, Output};
 use btcposbal2csv::block_index::GENESIS_TIMESTAMP;
 use btcposbal2csv::cli::CSV_HEADER;
 use btcposbal2csv::{
-    format_utc_date, hash_160_to_btc_address, load_block_dates, parse_ldb,
-    witness_script_to_address, Network, TypeFilter, UtxoRow,
+    format_utc_date, hash_160_to_btc_address, hex_encode, load_block_dates, parse_ldb,
+    script_pubkey_for, witness_script_to_address, Network, TypeFilter, UtxoRow,
 };
 use common::*;
 use rusqlite::Connection;
@@ -128,8 +128,10 @@ fn load_block_dates_and_parse_ldb() {
             date: format_utc_date(fx.ntimes[&100]),
             address: hash_160_to_btc_address(&h160(), 0).unwrap(),
             txid: p2pkh_txid,
+            vout: 0,
             value: 100_000_000,
             script_type: "p2pkh".to_string(),
+            script_pubkey: hex_encode(&script_pubkey_for(0, &h160()).unwrap()),
         }
     );
     let zero_txid = reversed_hex(&fx.txids["zero"]);
@@ -194,6 +196,11 @@ fn cli_streaming_and_sorting() {
     assert_eq!(p2pkh[3], reversed_hex(&fx.txids["p2pkh"]));
     assert_eq!(p2pkh[4], "100000000");
     assert_eq!(p2pkh[5], "p2pkh");
+    assert_eq!(p2pkh[6], "0");
+    assert_eq!(
+        p2pkh[7],
+        "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+    );
 
     // Newline style is LF, like the Python csv writer.
     let raw = fs::read_to_string(&out).unwrap();
@@ -217,6 +224,19 @@ fn cli_streaming_and_sorting() {
     assert!(result.status.success(), "{result:?}");
     let (_, rows) = read_csv(&out);
     assert_eq!(rows.len(), 3);
+
+    // Disabling every present type yields only the header, even with --lowmem.
+    let result = run(&[
+        &base[..],
+        &[
+            "--P2PKH", "0", "--P2WPKH", "0", "--P2TR", "0", "--lowmem", "--sort", "ASC",
+        ],
+    ]
+    .concat());
+    assert!(result.status.success(), "{result:?}");
+    let (headers, rows) = read_csv(&out);
+    assert_eq!(headers, CSV_HEADER);
+    assert!(rows.is_empty());
 }
 
 #[test]
@@ -259,7 +279,16 @@ fn keep_sqlite_and_temporary_sqlite_cleanup() {
             .unwrap();
         assert_eq!(
             columns,
-            vec!["height", "date", "address", "txid", "amount", "script_type"]
+            vec![
+                "height",
+                "date",
+                "address",
+                "txid",
+                "amount",
+                "script_type",
+                "vout",
+                "script_pubkey"
+            ]
         );
         let amounts: Vec<i64> = conn
             .prepare("SELECT amount FROM balance ORDER BY rowid")
@@ -349,6 +378,7 @@ struct RichFixture {
     chainstate: PathBuf,
     blocks: PathBuf,
     witness_v2_script: Vec<u8>,
+    invalid_script: Vec<u8>,
 }
 
 fn rich_fixture() -> RichFixture {
@@ -392,6 +422,7 @@ fn rich_fixture() -> RichFixture {
         chainstate,
         blocks,
         witness_v2_script: witness_v2,
+        invalid_script: invalid,
     }
 }
 
@@ -421,11 +452,18 @@ fn type_filters_and_unable_to_decode_stats() {
     );
     assert!(stderr.contains("totaling 110000000 satoshi"), "{stderr}");
     let (_, rows) = read_csv(&out);
+    assert_eq!(rows.len(), 6); // 5 standard types + the unknown invalid script
     let by_type: HashMap<&str, &Vec<String>> = rows.iter().map(|r| (r[5].as_str(), r)).collect();
     assert_eq!(
         by_type.keys().copied().collect::<HashSet<_>>(),
-        HashSet::from(["p2pkh", "p2sh", "p2wpkh", "p2wsh", "p2tr"])
+        HashSet::from(["p2pkh", "p2sh", "p2wpkh", "p2wsh", "p2tr", "unknown"])
     );
+    let unknown = by_type["unknown"];
+    assert_eq!(unknown[2], "");
+    assert_eq!(unknown[3], reversed_hex(&txid(8)));
+    assert_eq!(unknown[4], "100000000");
+    assert_eq!(unknown[6], "0");
+    assert_eq!(unknown[7], hex_encode(&fx.invalid_script));
     assert_eq!(
         by_type["p2pkh"][2],
         hash_160_to_btc_address(&h160(), 0).unwrap()
@@ -446,7 +484,7 @@ fn type_filters_and_unable_to_decode_stats() {
     let result = run(&[&base[..], &["--P2PK", "True"]].concat());
     assert!(result.status.success(), "{result:?}");
     let (_, rows) = read_csv(&out);
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), 8);
     let p2pk: Vec<&Vec<String>> = rows.iter().filter(|r| r[5] == "p2pk").collect();
     assert_eq!(p2pk.len(), 2);
     let addresses: HashSet<&str> = p2pk.iter().map(|r| r[2].as_str()).collect();
@@ -463,8 +501,9 @@ fn type_filters_and_unable_to_decode_stats() {
     );
     assert!(stderr.contains("totaling 100000000 satoshi"), "{stderr}");
     let (_, rows) = read_csv(&out);
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     let wv2 = rows.iter().find(|r| r[5] == "witness_v2").unwrap();
+    assert_eq!(wv2[7], hex_encode(&fx.witness_v2_script));
     assert_eq!(
         wv2[2],
         witness_script_to_address(&fx.witness_v2_script, "bc")
@@ -476,16 +515,16 @@ fn type_filters_and_unable_to_decode_stats() {
     let result = run(&[&base[..], &["--P2PKH", "0", "--P2SH", "0"]].concat());
     assert!(result.status.success(), "{result:?}");
     let (_, rows) = read_csv(&out);
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4); // 3 remaining standard types + unknown
     let types: HashSet<&str> = rows.iter().map(|r| r[5].as_str()).collect();
-    assert_eq!(types, HashSet::from(["p2wpkh", "p2wsh", "p2tr"]));
+    assert_eq!(types, HashSet::from(["unknown", "p2wpkh", "p2wsh", "p2tr"]));
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         stderr.contains("unable to decode 2 transactions"),
         "{stderr}"
     );
 
-    // Disabling everything yields only the header.
+    // Disabling everything yields the header plus the one unknown script.
     let result = run(&[
         &base[..],
         &[
@@ -496,7 +535,8 @@ fn type_filters_and_unable_to_decode_stats() {
     assert!(result.status.success(), "{result:?}");
     let (headers, rows) = read_csv(&out);
     assert_eq!(headers, CSV_HEADER);
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][5], "unknown");
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         stderr.contains("unable to decode 5 transactions"),
@@ -504,7 +544,7 @@ fn type_filters_and_unable_to_decode_stats() {
     );
     assert!(stderr.contains("totaling 111110000 satoshi"), "{stderr}");
 
-    // Explicit zero-row run with --lowmem should still produce a valid CSV.
+    // Explicit lowmem run with --sort still works when only unknown rows remain.
     let result = run(&[
         &base[..],
         &[
@@ -516,7 +556,8 @@ fn type_filters_and_unable_to_decode_stats() {
     assert!(result.status.success(), "{result:?}");
     let (headers, rows) = read_csv(&out);
     assert_eq!(headers, CSV_HEADER);
-    assert!(rows.is_empty());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][5], "unknown");
 }
 
 #[test]
@@ -606,10 +647,21 @@ fn legacy_v014_chainstate_export() {
     assert_eq!(single_row[2], hash_160_to_btc_address(&h160(), 0).unwrap());
     assert_eq!(single_row[4], "13720000");
     assert_eq!(single_row[5], "p2pkh");
+    assert_eq!(single_row[6], "0");
+    assert_eq!(
+        single_row[7],
+        hex_encode(&script_pubkey_for(0, &h160()).unwrap())
+    );
 
     let multi_rows: Vec<&Vec<String>> = rows.iter().filter(|r| r[3] == multi_txid).collect();
     assert_eq!(multi_rows.len(), 2);
     assert!(multi_rows.iter().all(|r| r[0] == "120891"));
+    let mut vouts: Vec<u64> = multi_rows
+        .iter()
+        .map(|r| r[6].parse::<u64>().unwrap())
+        .collect();
+    vouts.sort_unstable();
+    assert_eq!(vouts, vec![4, 16]);
     let mut amounts: Vec<u64> = multi_rows.iter().map(|r| r[4].parse().unwrap()).collect();
     amounts.sort_unstable();
     assert_eq!(amounts, vec![110_397, 234_925_952]);

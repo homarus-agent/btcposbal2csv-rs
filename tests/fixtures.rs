@@ -81,10 +81,11 @@ fn cpp_leveldb_compacted_v015_fixture() {
     let stats = scanner.stats();
 
     // Deleted record (seed 9, vout 3) must not appear. The zero-value output
-    // is still yielded by the library scanner.
-    assert_eq!(rows.len(), 7);
+    // is still yielded by the library scanner; the invalid witness script is
+    // emitted as an `unknown` row with its raw scriptPubKey.
+    assert_eq!(rows.len(), 8);
     assert_eq!(stats.parsed_transactions, 9);
-    // Witness v2 and invalid witness script are skipped and counted.
+    // Witness v2 (filtered) and the invalid witness script are counted.
     assert_eq!(stats.not_decoded_count, 2);
     assert_eq!(stats.not_decoded_value, 1_000_000 + 10_000_000);
 
@@ -99,8 +100,24 @@ fn cpp_leveldb_compacted_v015_fixture() {
     assert_eq!(p2pkh.height, 100);
     assert_eq!(p2pkh.date, format_utc_date(GENESIS_TIMESTAMP + 100 * 600));
     assert_eq!(p2pkh.address, hash_160_to_btc_address(&h160(), 0).unwrap());
+    assert_eq!(p2pkh.vout, 0);
     assert_eq!(p2pkh.value, 100_000_000);
     assert_eq!(p2pkh.script_type, "p2pkh");
+    assert_eq!(
+        p2pkh.script_pubkey,
+        "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+    );
+
+    let unknown = &by_txid[&reversed_hex(&txid(7))];
+    assert_eq!(unknown.height, 107);
+    assert_eq!(unknown.address, "");
+    assert_eq!(unknown.vout, 0);
+    assert_eq!(unknown.value, 10_000_000);
+    assert_eq!(unknown.script_type, "unknown");
+    assert_eq!(
+        unknown.script_pubkey,
+        "0013751e76e8199196d454941c45d1b3a323f1433b"
+    );
 
     let p2pk_comp = &by_txid[&reversed_hex(&txid(1))];
     assert_eq!(p2pk_comp.value, 10);
@@ -131,14 +148,18 @@ fn cpp_leveldb_compacted_v015_fixture() {
         tr.address,
         "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr"
     );
+    assert_eq!(
+        tr.script_pubkey,
+        "5120a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c"
+    );
 
     let zero = &by_txid[&reversed_hex(&txid(8))];
     assert_eq!(zero.value, 0);
     assert_eq!(zero.height, 108);
     drop(scanner);
 
-    // With other_witness enabled, only the malformed witness program remains
-    // undecodable; witness v2 becomes a row.
+    // With other_witness enabled, witness v2 also becomes a row while the
+    // malformed witness program is still counted and emitted as unknown.
     let filter = TypeFilter {
         other_witness: true,
         ..Default::default()
@@ -146,7 +167,7 @@ fn cpp_leveldb_compacted_v015_fixture() {
     let mut scanner = parse_ldb(&chainstate, 0.15, filter, &dates, Network::Main, false).unwrap();
     let rows: Vec<UtxoRow> = scanner.by_ref().collect::<Result<_, _>>().unwrap();
     let stats = scanner.stats();
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     assert_eq!(stats.not_decoded_count, 1);
     assert_eq!(stats.not_decoded_value, 10_000_000);
     let wv2 = rows
@@ -240,9 +261,17 @@ fn cpp_leveldb_log_only_v014_fixture() {
     assert_eq!(single.address, hash_160_to_btc_address(&h160(), 0).unwrap());
     assert_eq!(single.value, 13_720_000);
     assert_eq!(single.script_type, "p2pkh");
+    assert_eq!(single.vout, 0);
+    assert_eq!(
+        single.script_pubkey,
+        "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+    );
 
     let multi: Vec<&UtxoRow> = rows.iter().filter(|row| row.txid == multi_txid).collect();
     assert_eq!(multi.len(), 2);
+    let mut multi_vouts: Vec<u64> = multi.iter().map(|row| row.vout).collect();
+    multi_vouts.sort_unstable();
+    assert_eq!(multi_vouts, vec![4, 16]);
     assert!(multi.iter().all(|row| row.height == 120_891));
     assert!(multi
         .iter()

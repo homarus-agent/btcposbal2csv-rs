@@ -28,6 +28,10 @@ against Bitcoin Core.
   - P2WPKH and P2WSH (Bech32)
   - P2TR / witness v1 (Bech32m)
   - Witness versions 2-16 (Bech32m, opt-in via `--other_witness`)
+  - Unknown/non-standard scripts are emitted as `unknown` rows with an empty
+    address and their raw `script_pubkey`
+- Exports the output index (`vout`) and reconstructed locking script
+  (`script_pubkey`) for every row.
 - Resolves block heights to UTC dates by reading `<datadir>/blocks/index`
   (`--blocks_index` overrides the path).
 - Streaming export by default, in-memory sorting with `--sort`, and SQLite
@@ -75,14 +79,18 @@ btcposbal2csv ~/.bitcoin/chainstate ./utxos.csv --lowmem --keep_sqlite ./utxos.s
 CSV columns:
 
 ```text
-height,date,address,txid,value_satoshi,type
+height,date,address,txid,value_satoshi,type,vout,script_pubkey
 ```
 
 - `date` is `YYYY-MM-DD` in UTC, or empty when no block index/date is
   available.
-- `txid` is the display-order (reversed) hexadecimal transaction id.
-- `type` is one of `p2pkh`, `p2sh`, `p2pk`, `p2wpkh`, `p2wsh`, `p2tr`, or
-  `witness_vN`.
+- `txid` is the display-order (reversed) hexadecimal transaction id; `vout` is
+  the output index within that transaction, so `txid:vout` identifies the UTXO.
+- `type` is one of `p2pkh`, `p2sh`, `p2pk`, `p2wpkh`, `p2wsh`, `p2tr`,
+  `witness_vN`, or `unknown`. `unknown` rows have an empty `address`.
+- `script_pubkey` is the locking script in lowercase hex. For standard legacy
+  types (P2PKH, P2SH, P2PK) it is reconstructed canonically from the stored
+  hash/public key; for all other types it is the exact script bytes.
 - Zero-value outputs are skipped in the CSV (matching the Python utility).
 
 Options:
@@ -108,8 +116,10 @@ Boolean options accept the same permissive values as the Python utility:
 ignored) are true; anything else is false.
 
 Progress and statistics are printed to stderr, so stdout remains available for
-piping. Invalid or excluded witness outputs are included in the
-`unable to decode N transactions` / `totaling X satoshi` summary.
+piping. Undecodable/non-standard scripts and witness outputs excluded by filters
+are included in the `unable to decode N transactions` / `totaling X satoshi`
+summary. Undecodable scripts are also emitted as `unknown` rows (with empty
+`address`); witness outputs excluded by filters are not emitted.
 
 SQLite staging uses the table:
 
@@ -120,7 +130,9 @@ CREATE TABLE balance (
     address TEXT NOT NULL,
     txid TEXT NOT NULL,
     amount BIGINT NOT NULL,
-    script_type TEXT NOT NULL
+    script_type TEXT NOT NULL,
+    vout BIGINT NOT NULL,
+    script_pubkey TEXT NOT NULL
 );
 ```
 

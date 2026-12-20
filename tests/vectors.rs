@@ -1,8 +1,9 @@
 //! Golden-vector tests ported from the Python test suite.
 
 use btcposbal2csv::{
-    b128_decode_bytes, decode_utxo, deobfuscate_bytes, encode_b128, hash_160_to_btc_address,
-    pubkey_to_btc_address, txout_decompress, witness_script_to_address,
+    b128_decode_bytes, decode_utxo, deobfuscate_bytes, encode_b128, full_pubkey_bytes,
+    hash_160_to_btc_address, hex_encode, pubkey_to_btc_address, script_pubkey_for,
+    txout_decompress, witness_script_to_address,
 };
 use serde_json::Value;
 
@@ -230,5 +231,44 @@ fn address_vectors() {
     assert_eq!(
         pubkey_to_btc_address(&uncompressed_data, 0).unwrap(),
         "1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm"
+    );
+}
+
+#[test]
+fn script_pubkey_reconstruction() {
+    let h160 = unhex("751e76e8199196d454941c45d1b3a323f1433bd6");
+    assert_eq!(
+        hex_encode(&script_pubkey_for(0, &h160).unwrap()),
+        "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+    );
+    assert_eq!(
+        hex_encode(&script_pubkey_for(1, &h160).unwrap()),
+        "a914751e76e8199196d454941c45d1b3a323f1433bd687"
+    );
+
+    let comp = unhex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    assert_eq!(
+        hex_encode(&script_pubkey_for(2, &comp).unwrap()),
+        "210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac"
+    );
+
+    // Types 4/5 recover the full uncompressed key from the x coordinate.
+    let mut uncomp_stored = vec![0x04];
+    uncomp_stored.extend_from_slice(&comp[1..]);
+    let full = full_pubkey_bytes(&uncomp_stored).unwrap();
+    assert_eq!(full.len(), 65);
+    assert_eq!(
+        hex_encode(&script_pubkey_for(4, &uncomp_stored).unwrap()),
+        format!("41{}ac", hex_encode(&full))
+    );
+    assert!(script_pubkey_for(2, &[0u8; 33]).is_err());
+
+    // Witness and other non-standard scripts pass through verbatim.
+    let tr = unhex("5120a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c");
+    assert_eq!(script_pubkey_for(6 + tr.len() as u64, &tr).unwrap(), tr);
+    let op_return = unhex("6a0401020304");
+    assert_eq!(
+        script_pubkey_for(6 + op_return.len() as u64, &op_return).unwrap(),
+        op_return
     );
 }

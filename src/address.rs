@@ -88,21 +88,20 @@ pub fn hash_160_to_btc_address(h160: &[u8], version: u8) -> Result<String> {
     Ok(b58encode(&payload))
 }
 
-/// Derive the P2PKH address for a P2PK output stored in the chainstate.
+/// Expand chainstate public-key data to full SEC1-encoded bytes.
 ///
 /// The chainstate stores 33 bytes for pubkey outputs: the leading type byte
 /// (0x02-0x05) followed by the 32-byte x coordinate. Types 4/5 represent an
 /// uncompressed public key; the full 65-byte key is recovered by solving
-/// `y^2 = x^3 + 7 (mod p)` before hashing. A full 65-byte uncompressed key is
-/// also accepted.
-pub fn pubkey_to_btc_address(pubkey: &[u8], version: u8) -> Result<String> {
-    let full_pubkey: Vec<u8> = match pubkey.len() {
-        65 => pubkey.to_vec(),
+/// `y^2 = x^3 + 7 (mod p)`. A full 65-byte uncompressed key is also accepted.
+pub fn full_pubkey_bytes(pubkey: &[u8]) -> Result<Vec<u8>> {
+    match pubkey.len() {
+        65 => Ok(pubkey.to_vec()),
         33 => {
             let prefix = pubkey[0];
             let x = &pubkey[1..];
             match prefix {
-                2 | 3 => pubkey.to_vec(),
+                2 | 3 => Ok(pubkey.to_vec()),
                 4 | 5 => {
                     // secp256k1 field prime p = 2^256 - 2^32 - 977.
                     let p = (BigUint::from(1u32) << 256usize)
@@ -131,21 +130,27 @@ pub fn pubkey_to_btc_address(pubkey: &[u8], version: u8) -> Result<String> {
                     full.extend_from_slice(x);
                     full.resize(1 + 32 + (32 - beta_bytes.len()), 0);
                     full.extend_from_slice(&beta_bytes);
-                    full
+                    Ok(full)
                 }
-                _ => {
-                    return err(format!("unknown public key type: {}", hex_encode(pubkey)));
-                }
+                _ => err(format!("unknown public key type: {}", hex_encode(pubkey))),
             }
         }
-        _ => {
-            return err(format!(
-                "invalid public key length {}, expected 33 or 65 bytes",
-                pubkey.len()
-            ));
-        }
-    };
+        _ => err(format!(
+            "invalid public key length {}, expected 33 or 65 bytes",
+            pubkey.len()
+        )),
+    }
+}
 
+/// Derive the P2PKH address for a P2PK output stored in the chainstate.
+///
+/// The chainstate stores 33 bytes for pubkey outputs: the leading type byte
+/// (0x02-0x05) followed by the 32-byte x coordinate. Types 4/5 represent an
+/// uncompressed public key; the full 65-byte key is recovered by solving
+/// `y^2 = x^3 + 7 (mod p)` before hashing. A full 65-byte uncompressed key is
+/// also accepted.
+pub fn pubkey_to_btc_address(pubkey: &[u8], version: u8) -> Result<String> {
+    let full_pubkey = full_pubkey_bytes(pubkey)?;
     let h160 = hash160(&full_pubkey);
     hash_160_to_btc_address(&h160, version)
 }

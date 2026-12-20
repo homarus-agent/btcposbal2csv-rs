@@ -14,7 +14,16 @@ use crate::block_index::load_block_dates;
 use crate::chainstate::{parse_ldb, validate_chainstate, ScanStats, TypeFilter, UtxoRow};
 use crate::error::{err, AppError, Result};
 
-pub const CSV_HEADER: [&str; 6] = ["height", "date", "address", "txid", "value_satoshi", "type"];
+pub const CSV_HEADER: [&str; 8] = [
+    "height",
+    "date",
+    "address",
+    "txid",
+    "value_satoshi",
+    "type",
+    "vout",
+    "script_pubkey",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
@@ -211,6 +220,7 @@ fn write_header(writer: &mut Writer<BufWriter<File>>) -> Result<()> {
 fn write_utxo_row(writer: &mut Writer<BufWriter<File>>, row: &UtxoRow) -> Result<()> {
     let height = row.height.to_string();
     let value = row.value.to_string();
+    let vout = row.vout.to_string();
     writer.write_record([
         height.as_str(),
         row.date.as_str(),
@@ -218,6 +228,8 @@ fn write_utxo_row(writer: &mut Writer<BufWriter<File>>, row: &UtxoRow) -> Result
         row.txid.as_str(),
         value.as_str(),
         row.script_type.as_str(),
+        vout.as_str(),
+        row.script_pubkey.as_str(),
     ])?;
     Ok(())
 }
@@ -378,7 +390,9 @@ fn run_lowmem(
              address TEXT NOT NULL,
              txid TEXT NOT NULL,
              amount BIGINT NOT NULL,
-             script_type TEXT NOT NULL
+             script_type TEXT NOT NULL,
+             vout BIGINT NOT NULL,
+             script_pubkey TEXT NOT NULL
          );",
     )?;
 
@@ -395,8 +409,8 @@ fn run_lowmem(
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO balance (height, date, address, txid, amount, script_type) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO balance (height, date, address, txid, amount, script_type, vout, script_pubkey) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for row in scanner.by_ref() {
                 let row = row?;
@@ -407,13 +421,17 @@ fn run_lowmem(
                     .map_err(|_| AppError::new("height does not fit sqlite INTEGER"))?;
                 let amount = i64::try_from(row.value)
                     .map_err(|_| AppError::new("amount does not fit sqlite INTEGER"))?;
+                let vout = i64::try_from(row.vout)
+                    .map_err(|_| AppError::new("vout does not fit sqlite INTEGER"))?;
                 stmt.execute(rusqlite::params![
                     height,
                     row.date,
                     row.address,
                     row.txid,
                     amount,
-                    row.script_type
+                    row.script_type,
+                    vout,
+                    row.script_pubkey
                 ])?;
             }
         }
@@ -427,8 +445,10 @@ fn run_lowmem(
         Some(SortOrder::Asc) => " ORDER BY amount ASC, rowid ASC",
         Some(SortOrder::Desc) => " ORDER BY amount DESC, rowid ASC",
     };
-    let sql =
-        format!("SELECT height, date, address, txid, amount, script_type FROM balance{order}");
+    let sql = format!(
+        "SELECT height, date, address, txid, amount, script_type, vout, script_pubkey \
+         FROM balance{order}"
+    );
     let mut stmt = conn.prepare(&sql)?;
     let mut db_rows = stmt.query([])?;
 
@@ -442,13 +462,17 @@ fn run_lowmem(
         let txid: String = row.get(3)?;
         let amount: i64 = row.get(4)?;
         let script_type: String = row.get(5)?;
+        let vout: i64 = row.get(6)?;
+        let script_pubkey: String = row.get(7)?;
         let out_row = UtxoRow {
             height: height as u64,
             date,
             address,
             txid,
+            vout: vout as u64,
             value: amount as u64,
             script_type,
+            script_pubkey,
         };
         write_utxo_row(&mut writer, &out_row)?;
         written += 1;
