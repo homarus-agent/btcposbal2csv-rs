@@ -26,8 +26,9 @@ against Bitcoin Core.
   - P2PK, with secp256k1 public-key recovery for uncompressed keys
     (types 4/5) and P2PKH-style address derivation
   - P2WPKH and P2WSH (Bech32)
-  - P2TR / witness v1 (Bech32m)
-  - Witness versions 2-16 (Bech32m, opt-in via `--other_witness`)
+  - P2TR / witness v1 with a 32-byte program (Bech32m)
+  - Witness versions 2-16, plus witness v1 with a non-32-byte program
+    (Bech32m, opt-in via `--other_witness`)
   - Unknown/non-standard scripts are emitted as `unknown` rows with an empty
     address and their raw `script_pubkey`
 - Exports the output index (`vout`) and reconstructed locking script
@@ -87,11 +88,16 @@ height,date,address,txid,value_satoshi,type,vout,script_pubkey
 - `txid` is the display-order (reversed) hexadecimal transaction id; `vout` is
   the output index within that transaction, so `txid:vout` identifies the UTXO.
 - `type` is one of `p2pkh`, `p2sh`, `p2pk`, `p2wpkh`, `p2wsh`, `p2tr`,
-  `witness_vN`, or `unknown`. `unknown` rows have an empty `address`.
+  `witness_vN`, or `unknown`. `witness_v1` means version 1 with a non-32-byte
+  program; `unknown` rows have an empty `address`.
 - `script_pubkey` is the locking script in lowercase hex. For standard legacy
   types (P2PKH, P2SH, P2PK) it is reconstructed canonically from the stored
   hash/public key; for all other types it is the exact script bytes.
-- Zero-value outputs are skipped in the CSV (matching the Python utility).
+- Zero-value outputs are skipped in the CSV and SQLite staging table (matching
+  the Python utility).
+
+See [`notes.md`](notes.md) for SQL queries and workflows using `vout`,
+`script_pubkey`, and `unknown` rows.
 
 Options:
 
@@ -109,7 +115,7 @@ Options:
 | `--P2WPKH BOOL` | `true` | Include P2WPKH outputs. |
 | `--P2WSH BOOL` | `true` | Include P2WSH outputs. |
 | `--P2TR BOOL` | `true` | Include P2TR outputs. |
-| `--other_witness BOOL` | `false` | Include witness versions 2-16. |
+| `--other_witness BOOL` | `false` | Include witness versions 2-16 and witness v1 with a non-32-byte program. |
 
 Boolean options accept the same permissive values as the Python utility:
 `1`, `true`, `yes`, `y`, and `t` (case-insensitive, surrounding whitespace
@@ -154,10 +160,15 @@ the Python helper which sliced bytes without validation.
 
 ## Differences from the Python version
 
-The observable CLI, CSV schema, address derivation, filtering, sorting,
-SQLite staging, progress messages, and exit semantics are intended to match
-`btcposbal2csv-v4`. Intentional fixes/improvements:
+The CLI, address derivation, filtering, sorting, SQLite staging, progress
+messages, and exit semantics are intended to match `btcposbal2csv-v4`.
+Intentional changes include:
 
+- The CSV schema and SQLite staging table add `vout` and `script_pubkey` after
+  the original columns.
+- Undecodable/non-standard scripts are emitted as `unknown` rows with an empty
+  address instead of only being counted, and witness v1 outputs with a
+  non-32-byte program are emitted as `witness_v1` under `--other_witness`.
 - The legacy v0.08-v0.14 scanner derives the transaction id from the LevelDB
   key (`c | txid | index`), where the Python version referenced a missing
   field.
@@ -182,6 +193,9 @@ The suite covers:
 - End-to-end CLI runs against synthetic LevelDB fixtures: streaming, sorting,
   `--lowmem`, `--keep_sqlite`, temporary SQLite cleanup, missing chainstate and
   block index, type filters, and the "unable to decode" summary.
+- `vout` assignment (including legacy multi-output indices), reconstructed
+  `script_pubkey` values for standard and P2PK types, and emission of `unknown`
+  rows with their raw scripts.
 - `convert2ripemd160` unit and binary tests.
 - Compatibility tests against committed LevelDB fixtures written by the C++
   LevelDB implementation via `plyvel`, including a log-only database and a
