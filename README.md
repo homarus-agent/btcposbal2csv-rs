@@ -1,8 +1,8 @@
 # btcposbal2csv (Rust)
 
-This repo is based on: https://github.com/graymauser/btcposbal2csv 
+This repo is based on: https://github.com/graymauser/btcposbal2csv
 
-Educational and proof-of-concept (PoC) code 
+Educational and proof-of-concept (PoC) code.
 
 A pure-Rust port of the `btcposbal2csv` utility and its companion
 `convert2ripemd160` tool. It reads a Bitcoin Core `chainstate` LevelDB and
@@ -72,9 +72,9 @@ btcposbal2csv [OPTIONS] <PATH_TO_CHAINSTATE_DIR> <OUTFILE>
 Example:
 
 ```sh
-btcposbal2csv ~/.bitcoin/chainstate utxos.csv --sort DESC --lowmem
+btcposbal2csv ./chainstate ./utxos.csv --sort DESC --lowmem
 
-btcposbal2csv ~/.bitcoin/chainstate ./utxos.csv --lowmem --keep_sqlite ./utxos.sql --blocks_index ~/.bitcoin/blocks/index --P2PK true --other_witness true
+btcposbal2csv ./chainstate ./utxos.csv --lowmem --keep_sqlite ./utxos.sql --blocks_index ./blocks/index --P2PK true --other_witness true
 ```
 
 CSV columns:
@@ -95,9 +95,6 @@ height,date,address,txid,value_satoshi,type,vout,script_pubkey
   hash/public key; for all other types it is the exact script bytes.
 - Zero-value outputs are skipped in the CSV and SQLite staging table (matching
   the Python utility).
-
-See [`notes.md`](notes.md) for SQL queries and workflows using `vout`,
-`script_pubkey`, and `unknown` rows.
 
 Options:
 
@@ -122,10 +119,11 @@ Boolean options accept the same permissive values as the Python utility:
 ignored) are true; anything else is false.
 
 Progress and statistics are printed to stderr, so stdout remains available for
-piping. Undecodable/non-standard scripts and witness outputs excluded by filters
-are included in the `unable to decode N transactions` / `totaling X satoshi`
-summary. Undecodable scripts are also emitted as `unknown` rows (with empty
-`address`); witness outputs excluded by filters are not emitted.
+piping. Undecodable/non-standard scripts and witness outputs excluded by
+filters are included in the `unable to decode N transactions` /
+`totaling X satoshi` summary. Undecodable scripts are also emitted as `unknown`
+rows (with empty `address`); witness outputs excluded by filters are not
+emitted.
 
 SQLite staging uses the table:
 
@@ -141,6 +139,75 @@ CREATE TABLE balance (
     script_pubkey TEXT NOT NULL
 );
 ```
+
+### Working with exported data
+
+`script_pubkey` is the source of truth; `type` and `address` are derived views.
+Row sets and totals differ between CSV and SQLite naming:
+
+- CSV: `value_satoshi` and `type`.
+- SQLite: `amount` and `script_type`.
+
+Useful queries against the `--keep_sqlite` database:
+
+```sql
+-- Witness v1 outputs with a 20-byte program (OP_1 OP_PUSHBYTES_20 <20 bytes>)
+SELECT txid, vout, amount, address, script_pubkey
+FROM balance
+WHERE script_type = 'witness_v1'
+  AND length(script_pubkey) = 44
+  AND substr(script_pubkey, 1, 4) = '5114';
+
+-- All non-32-byte witness v1 programs (emitted with --other_witness true)
+SELECT count(*) AS outputs, sum(amount) AS satoshis
+FROM balance
+WHERE script_type = 'witness_v1';
+
+-- Unknown scripts, including OP_RETURN outputs
+SELECT count(*) AS outputs, sum(amount) AS satoshis
+FROM balance
+WHERE script_type = 'unknown';
+
+SELECT count(*) AS outputs, sum(amount) AS satoshis
+FROM balance
+WHERE script_type = 'unknown' AND script_pubkey LIKE '6a%';
+
+-- Reused scripts still holding coins
+SELECT script_pubkey, script_type, count(*) AS outputs,
+       sum(amount) AS satoshis, min(height), max(height)
+FROM balance
+GROUP BY script_pubkey, script_type
+HAVING count(*) > 1
+ORDER BY outputs DESC
+LIMIT 20;
+```
+
+Snapshot diffing (outputs present in `a` but absent from `b`):
+
+```sql
+ATTACH 'snapshot_a.sqlite' AS a;
+ATTACH 'snapshot_b.sqlite' AS b;
+
+SELECT a.height, a.txid, a.vout, a.amount, a.script_type, a.address,
+       a.script_pubkey
+FROM a.balance AS a
+LEFT JOIN b.balance AS b
+  ON a.txid = b.txid AND a.vout = b.vout
+WHERE b.txid IS NULL;
+```
+
+Notes:
+
+- `witness_v1` rows with non-32-byte programs require `--other_witness true`;
+  otherwise they are counted only.
+- For offline script classification, parse `script_pubkey` with
+  `bitcoin-cli decodescript`, `rust-bitcoin`, or a small opcode walker.
+- `unknown` rows have an empty `address`; `convert2ripemd160` reports them as
+  `skipping line N` warnings, which is expected.
+- Take a chainstate copy/snapshot before scanning; LevelDB may recover or
+  rewrite metadata in place.
+- The "unable to decode" stderr total counts both emitted `unknown` rows and
+  witness outputs excluded by filters.
 
 ### convert2ripemd160
 
@@ -198,28 +265,32 @@ The suite covers:
   rows with their raw scripts.
 - `convert2ripemd160` unit and binary tests.
 - Compatibility tests against committed LevelDB fixtures written by the C++
-  LevelDB implementation via `plyvel`, including a log-only database and a
-  compacted SSTable database with a deleted record.
+  LevelDB implementation via `plyvel`.
 
-The fixtures in `tests/fixtures/` are always copied to a temporary directory
-before opening so the committed files remain unmodified.
+Fixture details:
+
+- `tests/fixtures/chainstate_v015/`: compacted SSTable database with
+  obfuscated v0.15+ records covering P2PKH, P2PK (compressed and uncompressed),
+  P2WPKH, P2WSH, P2TR, witness v2, an invalid witness program, a zero-value
+  output, and a deleted record.
+- `tests/fixtures/chainstate_v014/`: log-only database with obfuscated legacy
+  (`c` key) records, including a multi-output record.
+- `tests/fixtures/blocks_index/`: log-only block-index database with records
+  for heights 0, 100-108, 120891, and 123456.
+- All fixtures are copied to a temporary directory before tests open them,
+  because LevelDB may recover logs or rewrite metadata in place.
 
 ## License
 
 BSD-3-Clause, matching the original utility.
-
 
 ## Donations
 
 If you find this project useful, you can support its development with Bitcoin (native SegWit):
 
 ```
-bc1q6jskxdgjevhs407gw0th2k3tkzg092hsymu72d
+YOUR_BITCOIN_ADDRESS
 ```
-
-Scan or tap:
-
-![Bitcoin donation QR code](.github/qrcode.png)
 
 ## Disclaimer
 

@@ -1,1 +1,13 @@
-/target
+# Build artifacts
+target
+
+# Generated exports and SQLite staging databases
+*.csv
+*.sql
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+
+# Wallet secrets
+seeds.txt
