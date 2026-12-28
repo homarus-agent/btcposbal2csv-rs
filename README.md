@@ -286,11 +286,15 @@ BSD-3-Clause, matching the original utility.
 
 ## Donations
 
-If you find this project useful, you can support its development with Bitcoin (native SegWit):
+If you find this project useful, you can support its development with Bitcoin.
 
 ```
-YOUR_BITCOIN_ADDRESS
+bc1q6jskxdgjevhs407gw0th2k3tkzg092hsymu72d
 ```
+
+Scan or tap:
+
+![Bitcoin donation QR code](bc1q6jskxdgjevhs407gw0th2k3tkzg092hsymu72d.png)
 
 ## Disclaimer
 
